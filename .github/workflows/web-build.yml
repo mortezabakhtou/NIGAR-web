@@ -34,30 +34,46 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Extract project ZIP
+      - name: Find and extract ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP_FILE="$(find . -maxdepth 1 -type f \
-            -iname 'NIGAR-Web-1.6-FINAL.zip' | head -n 1)"
+          mapfile -t ZIP_FILES < <(
+            find . -maxdepth 1 -type f -iname '*.zip' -print
+          )
 
-          if [ -z "$ZIP_FILE" ]; then
-            echo "NIGAR ZIP not found!"
+          if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No ZIP file found in repository root."
+            echo "Files currently in repository:"
+            ls -la
             exit 1
           fi
+
+          if [ "${#ZIP_FILES[@]}" -gt 1 ]; then
+            echo "ERROR: Multiple ZIP files found."
+            printf '%s\n' "${ZIP_FILES[@]}"
+            echo "Keep only the intended NIGAR source ZIP."
+            exit 1
+          fi
+
+          ZIP_FILE="${ZIP_FILES[0]}"
+          echo "Using ZIP: $ZIP_FILE"
 
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
 
-          PROJECT_DIR="$(find extracted -type f \
-            -name package.json -printf '%h\n' | head -n 1)"
+          mapfile -t PACKAGE_FILES < <(
+            find extracted -type f -name package.json -print
+          )
 
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "package.json not found!"
+          if [ "${#PACKAGE_FILES[@]}" -ne 1 ]; then
+            echo "ERROR: Expected exactly one package.json."
+            printf '%s\n' "${PACKAGE_FILES[@]}"
             exit 1
           fi
 
+          PROJECT_DIR="$(dirname "${PACKAGE_FILES[0]}")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Install dependencies
@@ -66,12 +82,21 @@ jobs:
 
       - name: Build website
         working-directory: ${{ env.PROJECT_DIR }}
-        run: npm run build
-
-      - name: Verify website
+        shell: bash
         run: |
           set -euo pipefail
+          BASE_PATH="/${GITHUB_REPOSITORY#*/}/"
+          npm run build -- --base="$BASE_PATH"
+
+      - name: Verify build output
+        shell: bash
+        run: |
+          set -euo pipefail
+
           test -f "$PROJECT_DIR/dist/index.html"
+
+          echo "Website build verified."
+          find "$PROJECT_DIR/dist" -maxdepth 2 -type f | head -30
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
