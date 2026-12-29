@@ -1,4 +1,4 @@
-name: NIGAR Web 1.6 Build and Deploy
+name: NIGAR Web Build and Deploy
 
 on:
   workflow_dispatch:
@@ -27,44 +27,32 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Find and extract ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          mapfile -t ZIP_FILES < <(
-            find . -maxdepth 1 -type f -iname '*.zip' -print
-          )
+          mapfile -t ZIP_FILES < <(find . -maxdepth 1 -type f -iname '*.zip' -print)
 
-          if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
-            echo "ERROR: No ZIP file found in repository root."
-            echo "Files currently in repository:"
+          if [ "${#ZIP_FILES[@]}" -ne 1 ]; then
+            echo "ERROR: Expected exactly one ZIP in repository root, found ${#ZIP_FILES[@]}."
             ls -la
             exit 1
           fi
 
-          if [ "${#ZIP_FILES[@]}" -gt 1 ]; then
-            echo "ERROR: Multiple ZIP files found."
-            printf '%s\n' "${ZIP_FILES[@]}"
-            echo "Keep only the intended NIGAR source ZIP."
-            exit 1
-          fi
-
-          ZIP_FILE="${ZIP_FILES[0]}"
-          echo "Using ZIP: $ZIP_FILE"
-
+          echo "Using ZIP: ${ZIP_FILES[0]}"
           mkdir -p extracted
-          unzip -q "$ZIP_FILE" -d extracted
+          unzip -q "${ZIP_FILES[0]}" -d extracted
 
           mapfile -t PACKAGE_FILES < <(
-            find extracted -type f -name package.json -print
+            find extracted -type f -name package.json -not -path '*/node_modules/*' -print
           )
 
           if [ "${#PACKAGE_FILES[@]}" -ne 1 ]; then
@@ -73,8 +61,7 @@ jobs:
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "${PACKAGE_FILES[0]}")"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "PROJECT_DIR=$(dirname "${PACKAGE_FILES[0]}")" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         working-directory: ${{ env.PROJECT_DIR }}
@@ -85,21 +72,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BASE_PATH="/${GITHUB_REPOSITORY#*/}/"
+          REPO="${GITHUB_REPOSITORY#*/}"
+          if [[ "${REPO,,}" == *.github.io ]]; then BASE_PATH="/"; else BASE_PATH="/$REPO/"; fi
+          echo "BASE_PATH=$BASE_PATH" >> "$GITHUB_ENV"
           npm run build -- --base="$BASE_PATH"
+
+      - name: Fix PWA paths for GitHub Pages
+        working-directory: ${{ env.PROJECT_DIR }}/dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i -E "s#([\"'\`])/sw\.js#\1${BASE_PATH}sw.js#g" assets/*.js
+          sed -i -E "s#'/(index\.html|manifest\.webmanifest)?'#'./\1'#g" sw.js
+          sed -i -E "s#(const CACHE='[^']*)'#\1-${GITHUB_RUN_ID}'#" sw.js
+          sed -i -E 's#"/(icons/|")#"./\1#g' manifest.webmanifest
 
       - name: Verify build output
         shell: bash
         run: |
           set -euo pipefail
-
           test -f "$PROJECT_DIR/dist/index.html"
-
           echo "Website build verified."
           find "$PROJECT_DIR/dist" -maxdepth 2 -type f | head -30
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ env.PROJECT_DIR }}/dist
 
@@ -115,4 +112,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
