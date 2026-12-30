@@ -2,6 +2,7 @@ name: NIGAR Web Build and Deploy
 
 on:
   workflow_dispatch:
+
   push:
     branches:
       - main
@@ -31,10 +32,8 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: extracted/package-lock.json
 
-      - name: Check and extract project ZIP
+      - name: Extract project ZIP
         shell: bash
         run: |
           set -euo pipefail
@@ -55,14 +54,14 @@ jobs:
           )
 
           if [ "${#PACKAGE_FILES[@]}" -ne 1 ]; then
-            echo "::error::Expected exactly one package.json, found ${#PACKAGE_FILES[@]}"
+            echo "::error::Expected one package.json, found ${#PACKAGE_FILES[@]}"
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "${PACKAGE_FILES[0]}")"
 
           if [ ! -f "$PROJECT_DIR/package-lock.json" ]; then
-            echo "::error::package-lock.json was not found"
+            echo "::error::package-lock.json not found"
             exit 1
           fi
 
@@ -90,26 +89,17 @@ jobs:
             BASE_PATH="/${REPO_NAME}/"
           fi
 
-          echo "Building with base path: $BASE_PATH"
+          echo "BASE_PATH=$BASE_PATH" >> "$GITHUB_ENV"
 
           npm run build -- --base="$BASE_PATH"
 
-          echo "BASE_PATH=$BASE_PATH" >> "$GITHUB_ENV"
-
-      - name: Fix PWA paths for GitHub Pages
+      - name: Fix PWA paths
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
 
-          DIST_DIR="dist"
-
-          if [ ! -d "$DIST_DIR" ]; then
-            echo "::error::Build output directory not found"
-            exit 1
-          fi
-
-          python3 - "$DIST_DIR" "$BASE_PATH" <<'PY'
+          python3 - dist "$BASE_PATH" <<'PY'
           import re
           import sys
           from pathlib import Path
@@ -117,36 +107,37 @@ jobs:
           dist = Path(sys.argv[1])
           base = sys.argv[2]
 
-          # Fix service-worker registration paths in generated JS.
+          if not (dist / "index.html").exists():
+              raise SystemExit("dist/index.html not found")
+
+          # Update service worker references in generated JavaScript.
           assets = dist / "assets"
+
           if assets.exists():
               for file in assets.rglob("*.js"):
                   content = file.read_text(encoding="utf-8")
-                  content = content.replace("'/sw.js'", f"'{base}sw.js'")
-                  content = content.replace('"/sw.js"', f'"{base}sw.js"')
+                  content = content.replace(
+                      "'/sw.js'", f"'{base}sw.js'"
+                  )
+                  content = content.replace(
+                      '"/sw.js"', f'"{base}sw.js"'
+                  )
                   file.write_text(content, encoding="utf-8")
 
-          # Fix root-relative paths in the service worker.
-          sw = dist / "sw.js"
-          if sw.exists():
-              content = sw.read_text(encoding="utf-8")
-              content = re.sub(
-                  r"""(['"])/(?!/)([^'"]*)\1""",
-                  lambda m: m.group(1) + base + m.group(2) + m.group(1),
-                  content
-              )
-              sw.write_text(content, encoding="utf-8")
-
-          # Fix manifest start_url and icon paths.
+          # Update manifest paths.
           manifest = dist / "manifest.webmanifest"
+
           if manifest.exists():
               content = manifest.read_text(encoding="utf-8")
               content = re.sub(
-                  r"""(['"])/(?!/)([^'"]*)\1""",
-                  lambda m: m.group(1) + base + m.group(2) + m.group(1),
+                  r'(["\'])(/[^"\']*)\1',
+                  lambda m: m.group(1) + base.rstrip("/") +
+                  m.group(2) + m.group(1),
                   content
               )
               manifest.write_text(content, encoding="utf-8")
+
+          print("PWA path processing completed.")
           PY
 
       - name: Verify build output
@@ -155,12 +146,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -f dist/index.html
+          if [ ! -f dist/index.html ]; then
+            echo "::error::dist/index.html not found"
+            exit 1
+          fi
 
           echo "Build output:"
           find dist -maxdepth 2 -type f | sort
-
-          echo "GitHub Pages build is ready."
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v4
@@ -168,12 +160,12 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/dist
 
   deploy:
+    runs-on: ubuntu-latest
+    needs: build
+
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
-    runs-on: ubuntu-latest
-    needs: build
 
     steps:
       - name: Deploy to GitHub Pages
